@@ -16,7 +16,7 @@ const PORT = process.env.PORT || 3000;
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const ADMIN_ID = process.env.ADMIN_ID ? process.env.ADMIN_ID.toString() : null;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
-const WITHDRAWAL_GROUP_ID = process.env.WITHDRAWAL_GROUP_ID || '@airdropXproof'; // Fallback to channel username
+const WITHDRAWAL_GROUP_ID = process.env.WITHDRAWAL_GROUP_ID || '@airdropXproof'; 
 
 // Initialize Firebase
 let db = null;
@@ -56,7 +56,7 @@ const spamProtection = new Map();
 const lastBotMessage = new Map(); 
 const verifyingUsers = new Set(); 
 
-// We use a separate collection for the new bot to avoid mixing data
+// Separate collections for POL bot
 const USERS_COLLECTION = 'users_pol'; 
 const STATS_COLLECTION = 'stats_pol';
 
@@ -697,7 +697,7 @@ app.get('/', async (req, res) => {
                 <div class="status">🟢 System Status: Online</div>
                 <p>Total Registered Users:</p>
                 <div class="counter">${totalUsers}</div>
-                <a href="https://t.me/YourBotUsername" class="btn">Launch Bot</a>
+                <a href="https://t.me/PolAutoPayprobot" class="btn">Launch Bot</a>
             </div>
         </body>
         </html>
