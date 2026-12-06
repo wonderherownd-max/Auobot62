@@ -55,7 +55,8 @@ const spamProtection = new Map();
 const lastBotMessage = new Map(); 
 const verifyingUsers = new Set(); 
 
-const USERS_COLLECTION = 'users_pol';
+// Separate collections for POL bot
+const USERS_COLLECTION = 'users_pol'; 
 const STATS_COLLECTION = 'stats_pol';
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(3)} POL`;
