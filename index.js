@@ -54,6 +54,7 @@ const adminSessions = new Map();
 const spamProtection = new Map();
 const lastBotMessage = new Map(); 
 const verifyingUsers = new Set(); 
+const pendingLargeWithdrawals = new Map(); // متغير جديد لطلبات السحب الكبيرة
 
 // Separate collections for POL bot
 const USERS_COLLECTION = 'users_pol'; 
@@ -89,9 +90,9 @@ const adminKeyboard = kb([
     ['🔙 Exit Admin']
 ]);
 
+// تم إزالة زر العودة للقائمة من هنا (فقط زر التحقق)
 const verifyKeyboard = kb([
-    ['✅ Verify Membership'],
-    ['🔙 Back to Menu']
+    ['✅ Verify Membership']
 ]);
 
 // Utils
@@ -281,15 +282,15 @@ bot.use(async (ctx, next) => {
         return smartSend(ctx, 'Please send /start first.', mainKeyboard);
     }
 
+    // نظام الحظر الجديد
+    if (user.isBanned) {
+        return smartSend(ctx, `🚫 <b>You are banned from using this bot.</b>\nIf you believe this is a mistake, please contact support.`, mainKeyboard);
+    }
+
     if (!user.isVerified) {
         if (text === '✅ Verify Membership') return next();
         
-        if (text === '🔙 Back to Menu') {
-            await cleanUserMsg(ctx);
-            const msg = await getVerificationMessage(id, ctx.from.first_name);
-            return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
-        }
-
+        // إزالة زر العودة للقائمة، وإجباره على رسالة التحقق
         await cleanUserMsg(ctx);
         const msg = await getVerificationMessage(id, ctx.from.first_name);
         return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
@@ -319,7 +320,7 @@ bot.start(async (ctx) => {
             userId, username: ctx.from.username || '', firstName: ctx.from.first_name || 'User',
             balance: 0, totalEarned: 0, inviteCount: 0, withdrawCount: 0,
             referredBy: validReferrer, isVerified: false, walletAddress: null,
-            lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false
+            lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false, isBanned: false
         };
         if (db) await db.collection(USERS_COLLECTION).doc(userId).set(user);
         userCache.set(userId, user);
@@ -329,6 +330,10 @@ bot.start(async (ctx) => {
         if (ADMIN_ID) {
             bot.telegram.sendMessage(ADMIN_ID, `👤 <b>New User:</b> ${escapeHtml(ctx.from.first_name)} (@${ctx.from.username || 'None'})\nID: <code>${userId}</code>`, { parse_mode: 'HTML' }).catch(()=>{});
         }
+    }
+
+    if (user.isBanned) {
+        return smartSend(ctx, `🚫 <b>You are banned from using this bot.</b>`, mainKeyboard);
     }
 
     const verifyMsg = await getVerificationMessage(userId, ctx.from.first_name);
@@ -589,9 +594,13 @@ bot.on('text', async (ctx) => {
 
     if (adminSession?.findUser) {
         const target = await getUser(text);
-        adminSessions.set(userId, { loggedIn: true });
+        adminSessions.set(userId, { loggedIn: true, findUser: false });
         if (target) {
-            return ctx.replyWithHTML(`👤 <b>User Found:</b>\nName: ${target.firstName}\nID: <code>${target.userId}</code>\nBalance: ${formatAmount(target.balance)}\nReferrals: ${target.inviteCount}\nWallet: <code>${target.walletAddress || 'None'}</code>`, adminKeyboard);
+            const banStatus = target.isBanned ? '🚫 BANNED' : '✅ Active';
+            const keyboard = Markup.inlineKeyboard([
+                [Markup.button.callback(target.isBanned ? '✅ Unban User' : '🚫 Ban User', `toggle_ban_${target.userId}`)]
+            ]);
+            return ctx.replyWithHTML(`👤 <b>User Found:</b>\nName: ${target.firstName}\nID: <code>${target.userId}</code>\nBalance: ${formatAmount(target.balance)}\nReferrals: ${target.inviteCount}\nWithdraws: ${target.withdrawCount || 0}\nWallet: <code>${target.walletAddress || 'None'}</code>\nStatus: <b>${banStatus}</b>`, keyboard);
         } else {
             return ctx.reply(`❌ User not found.`, adminKeyboard);
         }
@@ -605,7 +614,7 @@ bot.on('text', async (ctx) => {
             const target = await getUser(targetId);
             if (target) {
                 await updateCacheAndDb(targetId, { balance: target.balance + amount }, true);
-                adminSessions.set(userId, { loggedIn: true });
+                adminSessions.set(userId, { loggedIn: true, addBalance: false });
                 
                 bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} POL</b> from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b>`, { parse_mode: 'HTML' }).catch(()=>{});
                 
@@ -651,25 +660,51 @@ bot.on('text', async (ctx) => {
         }
 
         const amount = session.amount;
+        userSessions.delete(userId);
+
+        // === نظام السحوبات الكبيرة (أكثر من 0.5 POL) ===
+        if (amount > 0.5) {
+            const requestId = Date.now().toString();
+            pendingLargeWithdrawals.set(requestId, {
+                userId, userName: user.firstName, amount, wallet: text
+            });
+
+            if (ADMIN_ID) {
+                const adminMsg = `🚨 <b>Large Withdrawal Request</b> 🚨\n` +
+                                 `━━━━━━━━━━━━━━━━━━━━\n` +
+                                 `👤 User: ${escapeHtml(user.firstName)} (@${user.username || 'None'})\n` +
+                                 `🆔 ID: <code>${userId}</code>\n` +
+                                 `💵 Amount: <b>${formatAmount(amount)}</b>\n` +
+                                 `💳 Wallet: <code>${text}</code>\n` +
+                                 `📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${user.withdrawCount || 0}</b>\n` +
+                                 `━━━━━━━━━━━━━━━━━━━━\n` +
+                                 `Do you approve this payout?`;
+                
+                const keyboard = Markup.inlineKeyboard([
+                    [Markup.button.callback('✅ Approve', `approve_${requestId}`), Markup.button.callback('❌ Reject', `reject_${requestId}`)]
+                ]);
+                
+                bot.telegram.sendMessage(ADMIN_ID, adminMsg, { parse_mode: 'HTML', ...keyboard }).catch(()=>{});
+            }
+
+            return smartSend(ctx, `⏳ <b>Pending Approval</b>\n\nYour withdrawal request for <b>${formatAmount(amount)}</b> has been sent to the admin for manual review. Please wait.`, mainKeyboard);
+        }
+
+        // === السحب التلقائي (أقل من 0.5 POL) ===
         await smartSend(ctx, `⏳ <b>Processing your withdrawal...</b>\nPlease wait a moment.`, backKeyboard);
 
-        // Check Hot Wallet
         const hotBalance = await getHotWalletBalance();
         if (hotBalance < amount + 0.01) { 
-            userSessions.delete(userId);
             return smartSend(ctx, `⚠️ <b>System Maintenance</b>\nThe treasury is currently being refilled. Please try again later.`, mainKeyboard);
         }
 
-        // Execute Transaction
         const payout = await sendPayout(text, amount);
         
         if (!payout.success) {
-            userSessions.delete(userId);
             if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `❌ Payout Failed for ${userId}\nError: ${payout.error}`).catch(()=>{});
             return smartSend(ctx, `❌ <b>Processing Error</b>\nNo funds were deducted. Please try again later.`, mainKeyboard);
         }
 
-        // Success
         const newCount = (user.withdrawCount || 0) + 1;
         await updateCacheAndDb(userId, { 
             balance: user.balance - amount, 
@@ -678,7 +713,6 @@ bot.on('text', async (ctx) => {
             withdrawCount: newCount,
             history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
         }, true);
-        userSessions.delete(userId);
 
         if (WITHDRAWAL_GROUP_ID) {
             const groupMsg = `🚨 <b>NEW WITHDRAWAL</b> 🚨\n` +
@@ -687,6 +721,7 @@ bot.on('text', async (ctx) => {
                              `🆔 ID: <code>${userId}</code>\n` +
                              `💵 Amount: <b>${formatAmount(amount)}</b>\n` +
                              `💳 Wallet: <code>${text}</code>\n` +
+                             `📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${newCount}</b>\n` +
                              `🔗 <a href="https://polygonscan.com/tx/${payout.txHash}">View on Polygonscan</a>\n` +
                              `✅ Status: Confirmed`;
             bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
@@ -705,6 +740,108 @@ bot.on('text', async (ctx) => {
     }
 });
 
+// ==========================================
+// 11. ADMIN ACTIONS (BAN / APPROVE / REJECT)
+// ==========================================
+bot.action(/^toggle_ban_(.+)$/, async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    
+    const targetId = ctx.match[1];
+    const target = await getUser(targetId);
+    
+    if (!target) return ctx.answerCbQuery('User not found').catch(()=>{});
+    
+    const newBanStatus = !target.isBanned;
+    await updateCacheAndDb(targetId, { isBanned: newBanStatus }, true);
+    
+    const banStatusText = newBanStatus ? '🚫 BANNED' : '✅ Active';
+    const keyboard = Markup.inlineKeyboard([
+        [Markup.button.callback(newBanStatus ? '✅ Unban User' : '🚫 Ban User', `toggle_ban_${targetId}`)]
+    ]);
+    
+    await ctx.editMessageText(`👤 <b>User Found:</b>\nName: ${target.firstName}\nID: <code>${target.userId}</code>\nBalance: ${formatAmount(target.balance)}\nReferrals: ${target.inviteCount}\nWithdraws: ${target.withdrawCount || 0}\nWallet: <code>${target.walletAddress || 'None'}</code>\nStatus: <b>${banStatusText}</b>`, { parse_mode: 'HTML', ...keyboard }).catch(()=>{});
+    await ctx.answerCbQuery(newBanStatus ? 'User Banned' : 'User Unbanned').catch(()=>{});
+});
+
+bot.action(/^approve_(.+)$/, async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    
+    const requestId = ctx.match[1];
+    const request = pendingLargeWithdrawals.get(requestId);
+    
+    if (!request) {
+        return ctx.answerCbQuery('❌ Request expired or already processed.').catch(()=>{});
+    }
+    
+    await ctx.answerCbQuery('⏳ Processing...').catch(()=>{});
+    await ctx.editMessageText(`⏳ Processing payout for ${request.userName}...`).catch(()=>{});
+    
+    const hotBalance = await getHotWalletBalance();
+    if (hotBalance < request.amount + 0.01) {
+        return ctx.editMessageText(`❌ <b>Insufficient Hot Wallet Balance.</b>\nPlease refill the wallet and try again.`, { parse_mode: 'HTML' }).catch(()=>{});
+    }
+    
+    const payout = await sendPayout(request.wallet, request.amount);
+    
+    if (!payout.success) {
+        return ctx.editMessageText(`❌ <b>Payout Failed!</b>\nError: ${payout.error}`, { parse_mode: 'HTML' }).catch(()=>{});
+    }
+    
+    const user = await getUser(request.userId);
+    const newCount = (user.withdrawCount || 0) + 1;
+    await updateCacheAndDb(request.userId, { 
+        balance: user.balance - request.amount, 
+        lastWithdrawAt: Date.now(), 
+        walletAddress: request.wallet, 
+        withdrawCount: newCount,
+        history: [...(user.history || []), { type: 'Withdrawal', amount: -request.amount, date: Date.now(), txHash: payout.txHash }]
+    }, true);
+    
+    pendingLargeWithdrawals.delete(requestId);
+    
+    if (WITHDRAWAL_GROUP_ID) {
+        const groupMsg = `🚨 <b>NEW WITHDRAWAL (APPROVED)</b> 🚨\n` +
+                         `━━━━━━━━━━━━━━━━━━━━\n` +
+                         `👤 User: ${escapeHtml(request.userName)}\n` +
+                         `🆔 ID: <code>${request.userId}</code>\n` +
+                         `💵 Amount: <b>${formatAmount(request.amount)}</b>\n` +
+                         `💳 Wallet: <code>${request.wallet}</code>\n` +
+                         `📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${newCount}</b>\n` +
+                         `🔗 <a href="https://polygonscan.com/tx/${payout.txHash}">View on Polygonscan</a>\n` +
+                         `✅ Status: Confirmed`;
+        bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
+    }
+    
+    bot.telegram.sendMessage(request.userId, 
+        `✅ <b>Withdrawal Approved!</b>\n\n` +
+        `💸 Amount: <b>${formatAmount(request.amount)}</b>\n` +
+        `💳 Wallet: <code>${request.wallet}</code>\n\n` +
+        `🔗 <b>Transaction Hash:</b>\n<code>${payout.txHash}</code>\n\n` +
+        `<a href="https://polygonscan.com/tx/${payout.txHash}">View on Polygonscan</a>`, 
+        { parse_mode: 'HTML' }
+    ).catch(()=>{});
+    
+    await ctx.editMessageText(`✅ <b>Approved & Paid!</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)}\nTx: ${payout.txHash}`, { parse_mode: 'HTML' }).catch(()=>{});
+});
+
+bot.action(/^reject_(.+)$/, async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    
+    const requestId = ctx.match[1];
+    const request = pendingLargeWithdrawals.get(requestId);
+    
+    if (!request) {
+        return ctx.answerCbQuery('❌ Request expired.').catch(()=>{});
+    }
+    
+    pendingLargeWithdrawals.delete(requestId);
+    
+    bot.telegram.sendMessage(request.userId, `❌ <b>Withdrawal Rejected</b>\n\nYour request for <b>${formatAmount(request.amount)}</b> was rejected by the admin. Your funds remain in your balance.`, { parse_mode: 'HTML' }).catch(()=>{});
+    
+    await ctx.answerCbQuery('Rejected').catch(()=>{});
+    await ctx.editMessageText(`❌ <b>Request Rejected.</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)}`, { parse_mode: 'HTML' }).catch(()=>{});
+});
+
 // Handle Photos for Broadcast
 bot.on('photo', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -721,7 +858,7 @@ bot.on('photo', async (ctx) => {
 bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
-// 11. SERVER
+// 12. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
