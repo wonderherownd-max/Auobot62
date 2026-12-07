@@ -1,7 +1,7 @@
 module.exports = {
     APP_CONFIG: {
         welcomeBonus: 0.01,         // مكافأة الترحيب للمستخدم الجديد (POL)
-        referralBonus: 0.01,        // مكافأة الإحالة (POL)
+        referralBonus: 0.02,        // مكافأة الإحالة (POL)
         minWithdrawAmount: 0.1,     // الحد الأدنى للسحب (POL)
         maxWithdrawAmount: 1,       // الحد الأقصى للسحب (POL)
         withdrawCooldown: 2 * 60 * 60 * 1000, // فترة الانتظار بين السحبات (ساعتان)
