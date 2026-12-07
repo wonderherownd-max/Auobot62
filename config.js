@@ -13,7 +13,7 @@ module.exports = {
     REQUIRED_CHANNELS: [
         { name: 'Daily Airdrop X', username: '@Daily_AirdropX' },
         { name: 'Airdrop Master VIP', username: '@Airdrop_MasterVIP' },
-        { name: 'Airdrop Proof Group', username: '@airdropXproof' } // مجموعة السحب أصبحت إجبارية
+        { name: 'Airdrop Proof Channel', username: '@DailyAirdropProof' } // مجموعة السحب أصبحت إجبارية
     ],
 
     // تم الاحتفاظ بهذا القسم فارغاً لأنك لا تستخدم مهام الإعلانات في هذا البوت
